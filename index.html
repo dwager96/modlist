@@ -112,7 +112,14 @@ textarea.in{min-height:64px;resize:vertical}
 .banner{background:#3a2a12;border:1px solid #6b4a17;color:#ffd79a;font-size:13px;border-radius:12px;padding:9px 12px;margin-bottom:10px}
 .imgprev{width:100%;max-height:160px;object-fit:contain;border-radius:10px;background:var(--bg);margin-top:6px;display:none}
 .foot{text-align:center;color:var(--muted);font-size:12px;margin-top:22px}
-.foot a{color:var(--muted)}
+.foot a,.foot button.lnk{color:var(--accent2)}
+button.lnk{background:none;border:0;padding:0;color:var(--accent2);font-weight:700;text-decoration:underline;cursor:pointer}
+.banner.info{background:#13263a;border-color:#24496e;color:#cfe4ff;display:flex;gap:10px;align-items:center}
+.banner.info .grow{flex:1}
+.err{color:#ff8a8a;font-size:13.5px;margin:-4px 0 10px;min-height:1em}
+.policy h3{margin:16px 0 6px;font-size:15px}
+.policy p,.policy li{color:#d6d9e0;font-size:14px}
+.policy ul{padding-left:18px;margin:6px 0}
 </style>
 </head>
 <body>
@@ -123,6 +130,7 @@ textarea.in{min-height:64px;resize:vertical}
     <button class="icon" id="menuBtn" aria-label="Menu">⋯</button>
   </header>
   <div id="storageBanner"></div>
+  <div id="cloudBanner"></div>
   <section class="totals" id="totals"></section>
   <nav class="tabs" id="tabs">
     <button data-tab="wish">Wishlist</button>
@@ -141,9 +149,11 @@ textarea.in{min-height:64px;resize:vertical}
   </div>
   <div id="subtotal"></div>
   <main id="list"></main>
-  <div class="foot">Your list is saved in this browser on this device. Use ⋯ → Back up to keep a copy.</div>
+  <div class="foot" id="syncLine">Your list is saved in this browser on this device. Use ⋯ → Back up to keep a copy.</div>
 </div>
 <button class="fab" id="addBtn">+ Add mod</button>
+<script src="firebase-config.js"></script>
+<script src="user-cloud.js"></script>
 
 <script>
 (function(){
@@ -235,7 +245,7 @@ function nameFromUrl(url){
 
 // ---------- storage ----------
 let storageOk = true, memCopy = null;
-function blank(){ return { version:1, cars:[], carId:null, mods:[], ui:{ tab:'wish', sort:'priority', cat:'all' } }; }
+function blank(){ return { version:1, cars:[], carId:null, mods:[], deleted:{}, account:null, ui:{ tab:'wish', sort:'priority', cat:'all' } }; }
 function load(){
   try {
     const s = localStorage.getItem(KEY);
@@ -243,14 +253,40 @@ function load(){
     const d = JSON.parse(s);
     if (!d || !Array.isArray(d.mods) || !Array.isArray(d.cars)) return null;
     d.ui = Object.assign(blank().ui, d.ui || {});
+    d.deleted = d.deleted || {};
+    d.account = d.account || null;
+    // lists saved before cloud sync have no edit times; date them by when they were added
+    d.cars.concat(d.mods).forEach(it => { if (!it.updatedAt) it.updatedAt = it.addedAt || '2000-01-01T00:00:00.000Z'; });
     return d;
   } catch(e){ storageOk = false; return memCopy; }
 }
-function save(){
+function writeLocal(){
   try { localStorage.setItem(KEY, JSON.stringify(state)); }
   catch(e){ storageOk = false; memCopy = state; renderBanner(); }
 }
+// Change tracking for sync: compare each car/mod with how it looked at the last save.
+// New or edited items get a fresh updatedAt; removed items get a deletion marker.
+const itemKey = it => JSON.stringify(Object.assign({}, it, { updatedAt: undefined }));
+function snapshot(){ const m = new Map(); state.cars.concat(state.mods).forEach(it => m.set(it.id, itemKey(it))); return m; }
+let lastSaved;
+function stamp(){
+  const now = new Date().toISOString(), seen = new Set(); let changed = false;
+  state.cars.concat(state.mods).forEach(it => {
+    seen.add(it.id);
+    const prev = lastSaved.get(it.id);
+    if (prev === undefined || prev !== itemKey(it)) { it.updatedAt = now; changed = true; }
+  });
+  lastSaved.forEach((_, id) => { if (!seen.has(id)) { state.deleted[id] = now; changed = true; } });
+  lastSaved = snapshot();
+  return changed;
+}
+function save(){
+  const changed = stamp();
+  writeLocal();
+  if (changed) scheduleSync();
+}
 let state = load() || blank();
+lastSaved = snapshot();
 
 // ---------- helpers ----------
 const $ = (s, r=document) => r.querySelector(s);
@@ -318,6 +354,7 @@ function renderBanner(){
 }
 
 function render(){
+  renderAccountBits();
   const car = currentCar();
   $('#carName').textContent = car ? carLabel(car) : 'Add a car';
   $$('#tabs button').forEach(b => b.classList.toggle('on', b.dataset.tab === state.ui.tab));
@@ -542,6 +579,8 @@ function modForm(existing){
       if (!m.purchased) m.purchasedAt = null;
       const i = state.mods.findIndex(x => x.id === m.id);
       if (i >= 0) state.mods[i] = m; else state.mods.push(m);
+      track(existing ? 'mod_edited' : 'mod_added', { category: m.category });
+      if (m.purchased && !wasBought) track('mod_purchased', { category: m.category });
       normalize(); save(); close(); render();
       toast(existing ? 'Saved' : 'Added to your list');
     });
@@ -572,6 +611,7 @@ function carForm(existing){
       if (!c.make && !c.model && !c.nickname) { toast('Add a make, model or nickname'); return; }
       const i = state.cars.findIndex(x => x.id === c.id);
       if (i >= 0) state.cars[i] = c; else state.cars.push(c);
+      if (i < 0) track('car_added');
       state.carId = c.id; save(); close(); render();
     });
     if (existing) el.querySelector('#c-del').addEventListener('click', () => {
@@ -614,12 +654,16 @@ function listAsText(){
 function menuSheet(){
   openSheet(`<h2>Menu<button class="icon x" data-close aria-label="Close">✕</button></h2>
     <div class="menu">
+      ${cloud ? (cloudUser
+        ? `<button data-m="account">☁️<span>Account<small>${esc(cloudUser.email)} · ${esc(syncText())}</small></span></button>`
+        : `<button data-m="account">☁️<span>Sign in or create account<small>Keep your list safe and use it on all your devices</small></span></button>`) : ''}
       <button data-m="garage">🏁<span>Garage<small>Switch, add or edit cars</small></span></button>
       <button data-m="copy">📋<span>Copy my list<small>Paste it into a text or forum post</small></span></button>
       <button data-m="export">💾<span>Back up<small>Download your list as a file</small></span></button>
       <button data-m="import">📂<span>Restore from backup<small>Load a Modlist backup file</small></span></button>
       <button data-m="about">ℹ️<span>How Modlist works</span></button>
-      <button data-m="wipe">🗑️<span>Erase everything<small>Removes all cars and mods from this browser</small></span></button>
+      <button data-m="privacy">🔒<span>Privacy &amp; terms</span></button>
+      <button data-m="wipe">🗑️<span>Erase everything<small>${cloudUser ? 'Removes all cars and mods here and from your account' : 'Removes all cars and mods from this browser'}</small></span></button>
     </div><input type="file" id="m-file" accept=".json,application/json" hidden>`, (el, close) => {
     el.addEventListener('click', e => {
       const b = e.target.closest('[data-m]'); if (!b) return;
@@ -639,9 +683,11 @@ function menuSheet(){
       }
       if (a === 'import') el.querySelector('#m-file').click();
       if (a === 'about') { close(); aboutSheet(); }
+      if (a === 'privacy') { close(); privacySheet(); }
+      if (a === 'account') { close(); accountSheet(); }
       if (a === 'wipe') {
-        if (!confirm('Erase all cars and mods from this browser? This can\'t be undone.')) return;
-        state = blank(); save(); close(); render();
+        if (!confirm(cloudUser ? 'Erase all cars and mods from this device AND your account? This can\'t be undone.' : 'Erase all cars and mods from this browser? This can\'t be undone.')) return;
+        state.cars = []; state.mods = []; state.carId = null; save(); close(); render();
       }
     });
     el.querySelector('#m-file').addEventListener('change', ev => {
@@ -652,7 +698,9 @@ function menuSheet(){
           const d = JSON.parse(r.result);
           if (!d || !Array.isArray(d.mods) || !Array.isArray(d.cars)) throw 0;
           if (!confirm(`Replace your current list with this backup (${d.cars.length} car${d.cars.length===1?'':'s'}, ${d.mods.length} mod${d.mods.length===1?'':'s'})?`)) return;
-          d.ui = Object.assign(blank().ui, d.ui || {}); state = d; save(); close(); render(); toast('Backup restored');
+          d.cars.concat(d.mods).forEach(it => { if (!it.updatedAt) it.updatedAt = it.addedAt || '2000-01-01T00:00:00.000Z'; });
+          state.cars = d.cars; state.mods = d.mods; state.carId = d.carId && d.cars.some(c => c.id === d.carId) ? d.carId : (d.cars[0] ? d.cars[0].id : null);
+          save(); close(); render(); toast('Backup restored');
         } catch(e) { toast('That file isn\'t a Modlist backup'); }
       };
       r.readAsText(f);
@@ -666,8 +714,8 @@ function aboutSheet(){
     <p><b>Prioritize</b> with the ▲▼ arrows in “My priority”, or sort by price, category, happiness rating, or best joy for the money.</p>
     <p><b>Happiness rating</b> is how much you'll love the mod, 0–5 stars. The <b>gauge</b> compares that to the price: green is great joy for the money, yellow is fair, red is pricey for the joy. Mods you rate 4+ stars never land in the red.</p>
     <p><b>Vendors:</b> add every place that sells the part. Your list and totals always use the lowest price.</p>
-    <p><b>Your data</b> stays in this browser on this device. Nothing is uploaded. Back up from the menu to move it to another phone or keep it safe.</p>
-    <p><b>One list per device and browser.</b> Your phone and your computer keep separate lists, and so do different browsers (like Safari and Chrome) on the same device. On iPhone, the Home Screen icon and a Safari tab also keep separate lists. To copy your list from one to another, use Back up on the first, then Restore from backup on the other. It's a one-time copy, not a live sync.</p>
+    <p><b>Sign in to keep your list safe.</b> With a free account, your list is saved to the cloud and appears on every phone and computer where you sign in. Edits sync automatically, even ones made offline.</p>
+    <p><b>Without an account</b>, your list is saved only in this browser on this device. Safari can erase a site's saved data if you don't open it for about a week, and your phone, computer and different browsers each keep separate lists. Back up from the menu to keep a copy.</p>
     <p class="hint">On iPhone, tap Share → Add to Home Screen to open Modlist like an app.</p>`);
 }
 
@@ -689,6 +737,261 @@ function loadSample(){
   mods.forEach((m,i) => m.priority = i);
   state.cars.push(car); state.mods.push(...mods); state.carId = car.id; save(); render();
   toast('Sample list loaded. Delete it any time in Garage');
+  track('sample_loaded');
+}
+
+
+// ---------- cloud sync (Firebase via user-cloud.js) ----------
+const SYNC_KEYS = ['cars', 'mods'];
+const CONTACT_EMAIL = '';            // shown in the privacy policy once set
+const POLICY_DATE = 'December 3, 2026';
+let cloud = null, cloudUser = null, syncTimer = null, syncChain = Promise.resolve();
+let syncStatus = { state: 'off', at: null, error: null }, bannerDismissed = false;
+
+function track(name, params){ if (cloud) cloud.logEvent(name, params); }
+const syncPayload = () => ({ version: state.version || 1, cars: state.cars, mods: state.mods, deleted: state.deleted });
+const mergeData = (local, remote) => window.UserCloud.mergeById(local, remote, SYNC_KEYS);
+const sig = d => JSON.stringify([
+  (d.cars || []).map(x => x.id + '@' + x.updatedAt).sort(),
+  (d.mods || []).map(x => x.id + '@' + x.updatedAt).sort(),
+  Object.entries(d.deleted || {}).map(e => e.join('@')).sort()
+]);
+function adopt(d){
+  state.cars = d.cars || []; state.mods = d.mods || []; state.deleted = d.deleted || {};
+  if (!currentCar()) state.carId = state.cars[0] ? state.cars[0].id : null;
+  normalize(); lastSaved = snapshot(); writeLocal(); render();
+}
+function setSync(st, err){
+  syncStatus = { state: st, at: st === 'synced' ? new Date() : syncStatus.at, error: err ? window.UserCloud.friendlyError(err) : null };
+  renderAccountBits();
+}
+function syncText(){
+  const s = syncStatus;
+  if (s.state === 'syncing') return 'Syncing…';
+  if (s.state === 'error') return 'Not synced yet';
+  if (s.at) return 'Synced ' + s.at.toLocaleTimeString([], { hour:'numeric', minute:'2-digit' });
+  return 'Signed in';
+}
+function scheduleSync(delay){
+  if (!cloud || !cloudUser) return;
+  clearTimeout(syncTimer); syncTimer = setTimeout(syncNow, delay == null ? 1200 : delay);
+}
+// Push: merge this device's list into the cloud copy (inside a transaction) and adopt the result.
+function syncNow(){
+  if (!cloud || !cloudUser) return Promise.resolve();
+  clearTimeout(syncTimer);
+  syncChain = syncChain.then(async () => {
+    if (!cloudUser) return;
+    setSync('syncing');
+    try {
+      const merged = await cloud.save(syncPayload(), mergeData);
+      const latest = mergeData(syncPayload(), merged);      // keep edits made while saving
+      adopt(latest);
+      setSync('synced');
+      if (sig(latest) !== sig(merged)) scheduleSync(300);
+    } catch (e) { console.warn('sync failed', e); setSync('error', e); scheduleSync(15000); }
+  });
+  return syncChain;
+}
+// Pull: fetch the cloud copy; only write back if this device has something the cloud lacks.
+function pullNow(){
+  if (!cloud || !cloudUser) return Promise.resolve();
+  let push = false;
+  syncChain = syncChain.then(async () => {
+    if (!cloudUser) return;
+    setSync('syncing');
+    try {
+      const r = await cloud.load();
+      const remote = r ? r.data : null;
+      const merged = mergeData(syncPayload(), remote);
+      if (remote && sig(merged) === sig(remote)) { adopt(merged); setSync('synced'); }
+      else push = true;
+    } catch (e) { console.warn('pull failed', e); setSync('error', e); }
+  });
+  return syncChain.then(() => push ? syncNow() : null);
+}
+
+async function onCloudUser(user){
+  cloudUser = user;
+  if (!user) { setSync('off'); return; }
+  const owner = state.account;
+  if (owner && owner.uid !== user.uid) {           // another account's list on this device: don't mix them
+    state.cars = []; state.mods = []; state.deleted = {}; state.carId = null; lastSaved = snapshot();
+  }
+  const guestMods = !owner ? state.mods.length : 0, guestCars = !owner ? state.cars.length : 0;
+  if (!owner && (guestMods || guestCars)) {
+    try {
+      const r = await cloud.load();
+      const remoteHas = r && r.data && ((r.data.mods || []).length || (r.data.cars || []).length);
+      if (remoteHas && !confirm(`Add the ${guestMods} mod${guestMods===1?'':'s'} on this device to your account?\n\nOK adds them. Cancel leaves them off and shows just your account's list.`)) {
+        state.cars = []; state.mods = []; state.deleted = {}; state.carId = null; lastSaved = snapshot();
+      } else toast('Your list on this device is now saved to your account');
+    } catch (e) { /* offline: merge happens on next sync */ }
+  }
+  state.account = { uid: user.uid, email: user.email };
+  writeLocal();
+  await pullNow();
+}
+
+function renderAccountBits(){
+  const line = $('#syncLine'), ban = $('#cloudBanner');
+  if (!cloud) { ban.innerHTML = ''; return; }
+  if (cloudUser) {
+    ban.innerHTML = syncStatus.state === 'error'
+      ? `<div class="banner">Not synced yet: ${esc(syncStatus.error || '')} Your changes are safe on this device and will sync when possible.</div>` : '';
+    line.innerHTML = `☁️ Saved to your account (${esc(cloudUser.email)}) · ${esc(syncText())}`;
+  } else {
+    const hasList = state.mods.length > 0;
+    ban.innerHTML = (hasList && !bannerDismissed)
+      ? `<div class="banner info"><span class="grow">${state.account ? 'You\'re signed out. Sign in to keep syncing your list.' : 'Your list is only saved in this browser, and Safari can erase it. Sign in to keep it safe.'}</span><button class="btn sm primary" data-acct>Sign in</button><button class="lnk" data-dismiss aria-label="Dismiss">✕</button></div>` : '';
+    line.innerHTML = `Saved in this browser only. <button class="lnk" data-acct>Sign in</button> to keep your list safe and use it on all your devices.`;
+  }
+}
+document.addEventListener('click', e => {
+  if (e.target.closest('[data-acct]')) { accountSheet(); return; }
+  if (e.target.closest('#cloudBanner [data-dismiss]')) { bannerDismissed = true; renderAccountBits(); }
+});
+
+function accountSheet(mode){
+  if (!cloud) return;
+  if (cloudUser) return accountSignedIn();
+  mode = mode || 'signin';
+  const up = mode === 'signup';
+  openSheet(`<h2>${up ? 'Create your account' : 'Sign in'}<button class="icon x" data-close aria-label="Close">✕</button></h2>
+    <p class="hint" style="margin-top:-6px">${up ? 'Free. Your list is saved to the cloud and syncs to every device where you sign in.' : 'Sign in to save your list to the cloud and see it on all your devices.'}</p>
+    <label class="f"><span>Email</span><input class="in" id="a-email" type="email" autocomplete="username" inputmode="email" autocapitalize="off" spellcheck="false"></label>
+    <label class="f"><span>Password${up ? ' (at least 6 characters)' : ''}</span><input class="in" id="a-pw" type="password" autocomplete="${up ? 'new-password' : 'current-password'}"></label>
+    <label class="check" style="padding:0 0 10px"><input type="checkbox" id="a-show"> Show password</label>
+    <div class="err" id="a-err" role="alert"></div>
+    <button class="btn primary block" id="a-go">${up ? 'Create account' : 'Sign in'}</button>
+    <div style="height:12px"></div>
+    ${up ? `<p class="hint">Already have an account? <button class="lnk" id="a-switch">Sign in</button></p>
+            <p class="hint">By creating an account you agree to the <button class="lnk" id="a-policy">Privacy &amp; terms</button>.${state.mods.length ? ' The list on this device will be saved to your new account.' : ''}</p>`
+         : `<p class="hint">New here? <button class="lnk" id="a-switch">Create a free account</button></p>
+            <p class="hint"><button class="lnk" id="a-forgot">Forgot password?</button></p>`}
+  `, (el, close) => {
+    const g = id => el.querySelector('#' + id), err = m => g('a-err').textContent = m || '';
+    setTimeout(() => g('a-email').focus(), 250);
+    g('a-show').addEventListener('change', () => g('a-pw').type = g('a-show').checked ? 'text' : 'password');
+    g('a-switch').addEventListener('click', () => { close(); accountSheet(up ? 'signin' : 'signup'); });
+    if (g('a-policy')) g('a-policy').addEventListener('click', () => privacySheet());
+    if (g('a-forgot')) g('a-forgot').addEventListener('click', async () => {
+      const em = g('a-email').value.trim();
+      if (!em) { err('Enter your email above, then tap “Forgot password?” again.'); g('a-email').focus(); return; }
+      try { await cloud.resetPassword(em); err(''); toast('Check your email for a reset link'); }
+      catch (e) { err(window.UserCloud.friendlyError(e)); }
+    });
+    const go = async () => {
+      const em = g('a-email').value.trim(), pw = g('a-pw').value;
+      if (!em || !pw) { err('Enter your email and password.'); return; }
+      g('a-go').disabled = true; err('');
+      try {
+        await (up ? cloud.signUp(em, pw) : cloud.signIn(em, pw));
+        track(up ? 'sign_up' : 'login', { method: 'password' });
+        close(); toast(up ? 'Account created' : 'Signed in');
+      } catch (e) { err(window.UserCloud.friendlyError(e)); }
+      finally { g('a-go').disabled = false; }
+    };
+    g('a-go').addEventListener('click', go);
+    g('a-pw').addEventListener('keydown', e => { if (e.key === 'Enter') go(); });
+  });
+}
+
+function accountSignedIn(){
+  openSheet(`<h2>Account<button class="icon x" data-close aria-label="Close">✕</button></h2>
+    <div class="carrow"><div class="n"><b>${esc(cloudUser.email)}</b><small id="acct-status">${esc(syncText())}${syncStatus.error ? ' · ' + esc(syncStatus.error) : ''}</small></div>
+      <button class="btn sm" id="acct-sync">Sync now</button></div>
+    <p class="hint">Your list is saved to your account and syncs to every phone and computer where you sign in.</p>
+    <button class="btn block" id="acct-out">Sign out</button>
+    <div style="height:10px"></div>
+    <button class="btn danger block" id="acct-del">Delete my account and list</button>
+  `, (el, close) => {
+    el.querySelector('#acct-sync').addEventListener('click', async () => { await pullNow(); el.querySelector('#acct-status').textContent = syncText() + (syncStatus.error ? ' · ' + syncStatus.error : ''); });
+    el.querySelector('#acct-out').addEventListener('click', async () => {
+      await syncNow();
+      if (syncStatus.state === 'error' && !confirm('Some changes haven\'t reached the cloud yet. If you sign out now they\'ll be lost. Sign out anyway?')) return;
+      await cloud.signOut();
+      const ui = state.ui; state = blank(); state.ui = ui; lastSaved = snapshot(); writeLocal();
+      close(); render(); renderAccountBits(); toast('Signed out. Your list is safe in your account');
+    });
+    el.querySelector('#acct-del').addEventListener('click', () => { close(); deleteAccountSheet(); });
+  });
+}
+
+function deleteAccountSheet(){
+  openSheet(`<h2>Delete account<button class="icon x" data-close aria-label="Close">✕</button></h2>
+    <p>This permanently deletes your account (${esc(cloudUser.email)}) and every car and mod saved in it, on all devices. It can't be undone.</p>
+    <p class="hint">Want a copy first? Close this and use ⋯ → Back up.</p>
+    <label class="f"><span>Enter your password to confirm</span><input class="in" id="d-pw" type="password" autocomplete="current-password"></label>
+    <div class="err" id="d-err" role="alert"></div>
+    <button class="btn danger block" id="d-go">Permanently delete</button>
+  `, (el, close) => {
+    el.querySelector('#d-go').addEventListener('click', async () => {
+      const pw = el.querySelector('#d-pw').value;
+      if (!pw) { el.querySelector('#d-err').textContent = 'Enter your password.'; return; }
+      el.querySelector('#d-go').disabled = true;
+      try {
+        clearTimeout(syncTimer);
+        await cloud.deleteAccount(pw);
+        track('account_deleted');
+        const ui = state.ui; state = blank(); state.ui = ui; lastSaved = snapshot(); writeLocal();
+        close(); render(); renderAccountBits(); toast('Account and list deleted');
+      } catch (e) { el.querySelector('#d-err').textContent = window.UserCloud.friendlyError(e); el.querySelector('#d-go').disabled = false; }
+    });
+  });
+}
+
+function analyticsAllowed(){ try { return localStorage.getItem('modlist.analytics') !== 'off'; } catch (e) { return true; } }
+function privacySheet(){
+  const contact = CONTACT_EMAIL ? `<a class="link" href="mailto:${esc(CONTACT_EMAIL)}">${esc(CONTACT_EMAIL)}</a>` : 'through speedchurch.org';
+  openSheet(`<h2>Privacy &amp; terms<button class="icon x" data-close aria-label="Close">✕</button></h2>
+  <div class="policy">
+    <p class="hint">Effective ${POLICY_DATE}</p>
+    <p>Modlist is a free app from Speedchurch (speedchurch.org) for saving and prioritizing the car parts you want. This page explains what information Modlist collects and the terms for using it.</p>
+    <h3>What we collect</h3>
+    <ul>
+      <li><b>Without an account:</b> your cars and mods are saved only in your browser on your device. We don't receive them.</li>
+      <li><b>With an account:</b> your email address and the cars and mods you save (names, links, prices, vendors, ratings, notes). These are stored with Google Firebase (Authentication and Cloud Firestore) in the United States. Your password is handled by Firebase, and we never see it.</li>
+      <li><b>Usage analytics:</b> we use Google Analytics (through Firebase) to see how Modlist is used: screens viewed, actions such as adding a mod or opening a product link, device and browser type, and approximate location (city and country). Analytics uses cookies or similar identifiers. We've turned off Google signals and ad personalization, and we don't send your email address or your list contents to Analytics. You can turn analytics off below.</li>
+      <li><b>Hosting:</b> Modlist is hosted on GitHub Pages, which logs visitors' IP addresses for security.</li>
+    </ul>
+    <h3>How we use it</h3>
+    <p>Only to run Modlist (saving and syncing your list, signing you in, resetting your password) and to understand how the app is used so we can improve it. We don't sell your information or use it for advertising.</p>
+    <h3>Who we share it with</h3>
+    <p>Only the service providers that run Modlist for us (Google for Firebase and Analytics, GitHub for hosting), or when the law requires it.</p>
+    <h3>Keeping and deleting your information</h3>
+    <p>Account information is kept until you delete it. You can delete your account and list at any time in ⋯ → Account → Delete my account and list. Analytics data is kept for a limited period and then deleted automatically by Google.</p>
+    <h3>Do Not Track</h3>
+    <p>Modlist doesn't respond to browser “Do Not Track” signals. You can turn analytics off with the switch below.</p>
+    <h3>Children</h3>
+    <p>Modlist isn't meant for children under 13, and we don't knowingly collect information from them.</p>
+    <h3>Changes</h3>
+    <p>If we change this policy, we'll update this page and the date at the top.</p>
+    <h3>Terms of use</h3>
+    <p>Modlist is free and provided “as is,” without warranties of any kind. Prices, vendors, links and reviews are entered by you or come from vendor websites and may be wrong or out of date. Always confirm price, fitment and compatibility with the seller before buying. Speedchurch isn't responsible for purchases you make or for lost data, so keep a backup. Don't use Modlist for anything unlawful. We may change or discontinue Modlist at any time.</p>
+    <h3>Contact</h3>
+    <p>Questions or requests about your information: ${contact}.</p>
+  </div>
+  ${cloud ? `<label class="check"><input type="checkbox" id="p-ga" ${analyticsAllowed() ? 'checked' : ''}> Share usage analytics on this device</label>` : ''}
+  `, el => {
+    const t = el.querySelector('#p-ga');
+    if (t) t.addEventListener('change', () => {
+      try { localStorage.setItem('modlist.analytics', t.checked ? 'on' : 'off'); } catch (e) {}
+      cloud.setAnalyticsEnabled(t.checked); toast(t.checked ? 'Analytics on' : 'Analytics off');
+    });
+  });
+}
+
+function initCloud(){
+  const cfg = window.FIREBASE_CONFIG;
+  const factory = window.__USERCLOUD_FAKE__ || (window.UserCloud && cfg && cfg.apiKey ? window.UserCloud.createUserCloud : null);
+  if (!factory || !window.UserCloud) return;
+  try { cloud = factory({ firebaseConfig: cfg, appId: 'modlist', schema: 1, analytics: analyticsAllowed() }); }
+  catch (e) { console.error('Cloud setup failed', e); cloud = null; return; }
+  renderAccountBits();
+  cloud.onUser(u => { onCloudUser(u).catch(e => console.warn(e)); renderAccountBits(); });
+  document.addEventListener('visibilitychange', () => { if (document.visibilityState === 'visible') pullNow(); });
+  window.addEventListener('online', () => syncNow());
 }
 
 // ---------- events ----------
@@ -701,19 +1004,20 @@ $('#catFilter').addEventListener('click', e => { const b = e.target.closest('[da
 $('#list').addEventListener('click', e => {
   const act = e.target.closest('[data-act]');
   if (act) { if (act.dataset.act === 'addcar') carForm(); if (act.dataset.act === 'sample') loadSample(); return; }
-  if (e.target.closest('a.open')) return; // open product page, not the editor
+  if (e.target.closest('a.open')) { const c = e.target.closest('.card'); const mm = c && state.mods.find(m => m.id === c.dataset.id); track('open_product_link', { category: mm ? mm.category : '' }); return; } // open product page, not the editor
   const mv = e.target.closest('[data-move]');
   const card = e.target.closest('.card');
   if (!card) return;
   if (mv) { e.stopPropagation(); move(card.dataset.id, +mv.dataset.move); return; }
   modForm(state.mods.find(m => m.id === card.dataset.id));
 });
-window.addEventListener('storage', e => { if (e.key === KEY) { state = load() || blank(); render(); } });
+window.addEventListener('storage', e => { if (e.key === KEY) { state = load() || blank(); lastSaved = snapshot(); render(); } });
 
 // probe storage
 try { localStorage.setItem(KEY + '.probe', '1'); localStorage.removeItem(KEY + '.probe'); } catch(e) { storageOk = false; }
 if (state.carId && !currentCar()) state.carId = state.cars[0] ? state.cars[0].id : null;
 renderBanner(); render();
+initCloud();
 })();
 </script>
 </body>
