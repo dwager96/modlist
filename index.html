@@ -596,30 +596,179 @@ function modForm(existing){
   });
 }
 
+// ---------- car list (FuelEconomy.gov via cars/epa/*.json) + VIN lookup (NHTSA vPIC) ----------
+const CAR_LIST_BASE = 'cars/epa/';
+const carCache = { years: null, byYear: {} };
+function getJSON(url){ return fetch(url, { cache: 'no-cache' }).then(r => { if (!r.ok) throw new Error('HTTP ' + r.status); return r.json(); }); }
+function carYears(){
+  if (!carCache.years) carCache.years = getJSON(CAR_LIST_BASE + 'years.json').then(d => d.years).catch(e => { carCache.years = null; throw e; });
+  return carCache.years;
+}
+function carYear(y){
+  if (!carCache.byYear[y]) carCache.byYear[y] = getJSON(CAR_LIST_BASE + y + '.json').catch(e => { delete carCache.byYear[y]; throw e; });
+  return carCache.byYear[y];
+}
+const normTokens = s => String(s || '').toLowerCase().replace(/[^a-z0-9]+/g, ' ').trim().split(' ').filter(Boolean);
+const sameName = (a, b) => normTokens(a).join(' ') === normTokens(b).join(' ');
+// Rank list models against what NHTSA decoded (e.g. model "718 Cayman" + trim "GT4" -> "718 Cayman GT4")
+function bestModel(models, v){
+  const want = normTokens([v.model, v.trim, v.series].join(' '));
+  const base = normTokens(v.model);
+  let best = null, bestScore = 0, tie = false;
+  models.forEach(m => {
+    const t = normTokens(m);
+    if (!base.every(w => t.includes(w))) return;            // must contain the decoded model name
+    const score = want.filter(w => t.includes(w)).length * 10 - (t.length - want.filter(w => t.includes(w)).length);
+    if (score > bestScore) { best = m; bestScore = score; tie = false; } else if (score === bestScore) tie = true;
+  });
+  return tie ? null : best;
+}
+const VIN_RE = /^[A-HJ-NPR-Z0-9]{17}$/;
+async function decodeVin(vin){
+  const d = await getJSON('https://vpic.nhtsa.dot.gov/api/vehicles/DecodeVinValues/' + encodeURIComponent(vin) + '?format=json');
+  const x = (d && d.Results && d.Results[0]) || {};
+  return { year: x.ModelYear || '', make: x.Make || '', model: x.Model || '', trim: x.Trim || '', series: x.Series || '',
+           makeId: x.MakeID || '', modelId: x.ModelID || '', errorCode: String(x.ErrorCode || ''), errorText: x.ErrorText || '' };
+}
+
 function carForm(existing){
-  const c = existing ? Object.assign({}, existing) : { id: uid(), nickname:'', year:'', make:'', model:'' };
+  const c = existing ? JSON.parse(JSON.stringify(existing)) : { id: uid(), nickname:'', year:'', make:'', model:'' };
+  const coded = c.source === 'epa' || c.source === 'vin';
+  let manual = !!existing && !coded;          // legacy/custom cars open in manual mode
+  let vinInfo = c.vpic ? Object.assign({ vin: c.vin }, c.vpic) : null;
   openSheet(`
-    <h2>${existing ? 'Edit car' : 'Add a car'}<button class="icon x" data-close aria-label="Close">✕</button></h2>
-    <div class="row">
-      <label class="f" style="width:96px"><span>Year</span><input class="in" id="c-year" inputmode="numeric" placeholder="2018" value="${esc(c.year)}"></label>
-      <label class="f" style="flex:1"><span>Make</span><input class="in" id="c-make" placeholder="BMW" value="${esc(c.make)}"></label>
+    <h2>${existing ? 'Edit car' : 'Add your car'}<button class="icon x" data-close aria-label="Close">✕</button></h2>
+    <div id="c-pick" ${manual ? 'hidden' : ''}>
+      <div class="row">
+        <label class="f" style="width:112px"><span>Year</span><select class="in" id="c-y"><option value="">Loading…</option></select></label>
+        <label class="f" style="flex:1"><span>Make</span><select class="in" id="c-mk" disabled><option value="">Choose year first</option></select></label>
+      </div>
+      <label class="f"><span>Model</span><select class="in" id="c-md" disabled><option value="">Choose make first</option></select></label>
+      <div class="hint" id="c-listmsg" style="margin:-6px 0 10px"></div>
+      <p class="hint" style="margin:0 0 6px"><button class="lnk" id="c-vinbtn">Have your VIN? Look it up instead</button></p>
+      <div id="c-vinbox" ${vinInfo ? '' : 'hidden'}>
+        <div class="row" style="margin-bottom:6px"><input class="in" id="c-vin" maxlength="17" autocapitalize="characters" autocomplete="off" spellcheck="false" placeholder="17-character VIN" value="${esc(c.vin || '')}"><button class="btn sm" id="c-vingo" type="button">Look up</button></div>
+        <div class="hint" id="c-vinmsg">${vinInfo ? 'VIN saved with this car.' : 'Found on your registration, insurance card, or the driver-side dash.'}</div>
+      </div>
     </div>
-    <label class="f"><span>Model</span><input class="in" id="c-model" placeholder="M2 (F87)" value="${esc(c.model)}"></label>
+    <div id="c-manual" ${manual ? '' : 'hidden'}>
+      <div class="row">
+        <label class="f" style="width:96px"><span>Year</span><input class="in" id="c-year" inputmode="numeric" placeholder="1967" value="${esc(c.year)}"></label>
+        <label class="f" style="flex:1"><span>Make</span><input class="in" id="c-make" placeholder="e.g. Lotus" value="${esc(c.make)}"></label>
+      </div>
+      <label class="f"><span>Model</span><input class="in" id="c-model" placeholder="e.g. Elan Sprint" value="${esc(c.model)}"></label>
+      <p class="hint" style="margin-top:-4px">${existing && !coded ? 'This car isn\'t matched to our car list yet. ' : ''}Typed-in cars are saved as custom entries.</p>
+    </div>
+    <p class="hint" style="margin:4px 0 14px"><button class="lnk" id="c-toggle">${manual ? 'Pick it from the list instead' : 'My car isn\'t listed: enter it myself'}</button></p>
     <label class="f"><span>Nickname (optional)</span><input class="in" id="c-nick" placeholder="Track car" value="${esc(c.nickname)}"></label>
+    <div class="err" id="c-err" role="alert"></div>
     <button class="btn primary block" id="c-save">${existing ? 'Save' : 'Add car'}</button>
     ${existing ? '<div style="height:10px"></div><button class="btn danger block" id="c-del">Delete car and its mods</button>' : ''}
+    <p class="hint" style="margin-top:14px">Car list: FuelEconomy.gov (U.S. EPA), U.S.-market cars from 1984 on. VIN lookup: NHTSA.</p>
   `, (el, close) => {
-    setTimeout(() => el.querySelector('#c-year').focus(), 250);
-    el.querySelector('#c-save').addEventListener('click', () => {
-      c.year = el.querySelector('#c-year').value.trim(); c.make = el.querySelector('#c-make').value.trim();
-      c.model = el.querySelector('#c-model').value.trim(); c.nickname = el.querySelector('#c-nick').value.trim();
-      if (!c.make && !c.model && !c.nickname) { toast('Add a make, model or nickname'); return; }
+    const g = id => el.querySelector('#' + id);
+    const err = m => g('c-err').textContent = m || '';
+    const fill = (sel, items, placeholder, value) => {
+      sel.innerHTML = `<option value="">${placeholder}</option>` + items.map(v => `<option${String(v) === String(value) ? ' selected' : ''}>${esc(v)}</option>`).join('');
+      sel.disabled = !items.length;
+    };
+    const setMode = m => {
+      manual = m; g('c-pick').hidden = m; g('c-manual').hidden = !m; err('');
+      g('c-toggle').textContent = m ? 'Pick it from the list instead' : 'My car isn\'t listed: enter it myself';
+      if (m) {   // carry over whatever was picked so far
+        if (!g('c-year').value && g('c-y').value) g('c-year').value = g('c-y').value;
+        if (!g('c-make').value && g('c-mk').value) g('c-make').value = g('c-mk').value;
+        if (!g('c-model').value && g('c-md').value) g('c-model').value = g('c-md').value;
+        setTimeout(() => (g('c-make').value ? g('c-model') : g('c-make')).focus(), 50);
+      } else loadYears();
+    };
+    const listFailed = () => {
+      g('c-listmsg').textContent = 'Couldn\'t load the car list. Check your connection, or enter your car yourself.';
+      if (!g('c-y').value) setMode(true);
+    };
+    async function loadModels(y, make, want){
+      if (!y || !make) { fill(g('c-md'), [], 'Choose make first'); return []; }
+      try { const d = await carYear(y); const ms = d[make] || []; fill(g('c-md'), ms, 'Choose model', want); return ms; }
+      catch (e) { listFailed(); return []; }
+    }
+    async function loadMakes(y, wantMake, wantModel){
+      fill(g('c-md'), [], 'Choose make first');
+      if (!y) { fill(g('c-mk'), [], 'Choose year first'); return null; }
+      g('c-mk').innerHTML = '<option value="">Loading…</option>';
+      try {
+        const d = await carYear(y);
+        const makes = Object.keys(d).sort((a, b) => a.localeCompare(b));
+        const mk = wantMake ? (makes.find(m => sameName(m, wantMake)) || '') : '';
+        fill(g('c-mk'), makes, 'Choose make', mk);
+        if (mk) await loadModels(y, mk, wantModel);
+        return { makes, make: mk, data: d };
+      } catch (e) { listFailed(); return null; }
+    }
+    async function loadYears(){
+      if (g('c-y').options.length > 1) return;
+      try {
+        const ys = await carYears();
+        fill(g('c-y'), ys, 'Year', coded ? c.year : '');
+        if (coded && c.year) await loadMakes(c.year, c.make, c.model);
+      } catch (e) { listFailed(); }
+    }
+    if (!manual) loadYears();
+    else setTimeout(() => g('c-make').focus(), 250);
+
+    g('c-y').addEventListener('change', () => loadMakes(g('c-y').value));
+    g('c-mk').addEventListener('change', () => loadModels(g('c-y').value, g('c-mk').value));
+    g('c-toggle').addEventListener('click', () => setMode(!manual));
+    g('c-vinbtn').addEventListener('click', () => { g('c-vinbox').hidden = false; g('c-vin').focus(); });
+    g('c-vin').addEventListener('input', () => { g('c-vin').value = g('c-vin').value.toUpperCase().replace(/\s/g, ''); });
+    g('c-vingo').addEventListener('click', async () => {
+      const vin = g('c-vin').value.trim().toUpperCase();
+      const msg = t => g('c-vinmsg').textContent = t;
+      if (!VIN_RE.test(vin)) { msg('A VIN is 17 letters and numbers (no I, O or Q).'); return; }
+      g('c-vingo').disabled = true; msg('Looking up…');
+      try {
+        const v = await decodeVin(vin);
+        if (!v.make || !v.year) { msg('NHTSA couldn\'t identify that VIN. Check it, or pick your car from the list.'); return; }
+        vinInfo = Object.assign({ vin }, v);
+        const label = [v.year, v.make, v.model, v.trim].filter(Boolean).join(' ');
+        let ys = []; try { ys = await carYears(); } catch (e) {}
+        const inList = ys.map(String).includes(String(v.year));
+        if (inList) { if (g('c-y').options.length <= 1) fill(g('c-y'), ys, 'Year'); g('c-y').value = String(v.year); }
+        const r = inList ? await loadMakes(v.year, v.make) : null;
+        if (!r || !r.make) {   // not in the EPA list (older, import, motorcycle...): fill manual entry from the VIN
+          setMode(true);
+          g('c-year').value = v.year; g('c-make').value = titleCase(v.make); g('c-model').value = [v.model, v.trim].filter(Boolean).join(' ');
+          msg(''); g('c-listmsg').textContent = '';
+          toast('Found: ' + label);
+          return;
+        }
+        const ms = r.data[r.make] || [];
+        const pick = bestModel(ms, v);
+        if (pick) { g('c-md').value = pick; msg('Found: ' + label + '. Check the model below.'); }
+        else msg('Found: ' + label + '. Now choose the matching model.');
+      } catch (e) {
+        msg('VIN lookup isn\'t available right now. Pick your car from the list instead.');
+      } finally { g('c-vingo').disabled = false; }
+    });
+
+    g('c-save').addEventListener('click', () => {
+      c.nickname = g('c-nick').value.trim();
+      if (manual) {
+        const y = g('c-year').value.trim(), mk = g('c-make').value.trim(), md = g('c-model').value.trim();
+        if (!mk && !md && !c.nickname) { err('Add a make and model (or at least a nickname).'); return; }
+        Object.assign(c, { year: y, make: mk, model: md, source: 'custom', ref: null });
+      } else {
+        const y = g('c-y').value, mk = g('c-mk').value, md = g('c-md').value;
+        if (!y || !mk || !md) { err('Choose the year, make and model, or tap “My car isn\'t listed.”'); return; }
+        Object.assign(c, { year: y, make: mk, model: md, source: vinInfo ? 'vin' : 'epa', ref: { list: 'epa', year: y, make: mk, model: md } });
+      }
+      if (vinInfo) { c.vin = vinInfo.vin; c.vpic = { year: vinInfo.year, make: vinInfo.make, model: vinInfo.model, trim: vinInfo.trim, series: vinInfo.series, makeId: vinInfo.makeId, modelId: vinInfo.modelId }; }
+      else { delete c.vin; delete c.vpic; }
       const i = state.cars.findIndex(x => x.id === c.id);
       if (i >= 0) state.cars[i] = c; else state.cars.push(c);
-      if (i < 0) track('car_added');
+      if (i < 0) track('car_added', c.source === 'custom' ? { source: 'custom' } : { source: c.source, car_year: c.year, car_make: c.make, car_model: c.model });
       state.carId = c.id; save(); close(); render();
     });
-    if (existing) el.querySelector('#c-del').addEventListener('click', () => {
+    if (existing) g('c-del').addEventListener('click', () => {
       const n = state.mods.filter(m => m.carId === c.id).length;
       if (!confirm(`Delete ${carLabel(c)}${n ? ' and its ' + n + ' mod' + (n>1?'s':'') : ''}?`)) return;
       state.cars = state.cars.filter(x => x.id !== c.id);
@@ -629,6 +778,7 @@ function carForm(existing){
     });
   });
 }
+const titleCase = s => String(s || '').toLowerCase().replace(/\b[a-z]/g, ch => ch.toUpperCase()).replace(/\bBmw\b/, 'BMW');
 
 function garageSheet(){
   const rows = state.cars.map(c => {
@@ -958,9 +1108,10 @@ function privacySheet(){
     <h3>What we collect</h3>
     <ul>
       <li><b>Without an account:</b> your cars and mods are saved only in your browser on your device. We don't receive them.</li>
-      <li><b>With an account:</b> your email address and the cars and mods you save (names, links, prices, vendors, ratings, notes). These are stored with Google Firebase (Authentication and Cloud Firestore) in the United States. Your password is handled by Firebase, and we never see it.</li>
+      <li><b>With an account:</b> your email address and the cars and mods you save (year, make, model, nickname, your VIN if you enter one, and each mod's name, links, prices, vendors, ratings and notes). These are stored with Google Firebase (Authentication and Cloud Firestore) in the United States. Your password is handled by Firebase, and we never see it.</li>
       <li><b>Usage analytics:</b> we use Google Analytics (through Firebase) to see how Modlist is used: screens viewed, actions such as adding a mod or opening a product link, device and browser type, and approximate location (city and country). Analytics uses cookies or similar identifiers. We've turned off Google signals and ad personalization, and we don't send your email address or your list contents to Analytics. You can turn analytics off below.</li>
       <li><b>Hosting:</b> Modlist is hosted on GitHub Pages, which logs visitors' IP addresses for security.</li>
+      <li><b>Car list and VIN lookup:</b> the list of cars comes from FuelEconomy.gov (U.S. EPA and Department of Energy). If you look up a VIN, it's sent to the U.S. National Highway Traffic Safety Administration's public vehicle database to identify your car. Your VIN is never sent to Analytics.</li>
     </ul>
     <h3>How we use it</h3>
     <p>Only to run Modlist (saving and syncing your list, signing you in, resetting your password) and to understand how the app is used so we can improve it. We don't sell your information or use it for advertising.</p>
