@@ -1,0 +1,39 @@
+name: Update car list
+
+on:
+  workflow_dispatch:
+  schedule:
+    - cron: "17 9 3 * *"   # monthly, 3rd day 09:17 UTC
+  push:
+    branches: [main]
+    paths:
+      - scripts/fetch_epa_cars.py
+      - .github/workflows/car-list.yml
+
+permissions:
+  contents: write
+
+concurrency:
+  group: car-list
+  cancel-in-progress: false
+
+jobs:
+  update:
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: Download year/make/model menus from FuelEconomy.gov
+        run: python scripts/fetch_epa_cars.py
+      - name: Commit if changed
+        run: |
+          git config user.name "modlist-bot"
+          git config user.email "modlist-bot@users.noreply.github.com"
+          git add cars/epa
+          if git diff --cached --quiet; then echo "No changes"; exit 0; fi
+          git commit -m "Update car list from FuelEconomy.gov"
+          git pull --rebase origin main
+          git push origin HEAD:main
