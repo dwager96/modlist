@@ -451,8 +451,18 @@ function openSheet(html, onMount){
   const scrim = document.createElement('div');
   scrim.className = 'scrim';
   scrim.innerHTML = `<div class="sheet" role="dialog" aria-modal="true"><div class="grab"></div>${html}</div>`;
-  const close = () => { scrim.remove(); document.body.style.overflow=''; };
-  scrim.addEventListener('click', e => { if (e.target === scrim || e.target.closest('[data-close]')) close(); });
+  const onKey = e => { if (e.key === 'Escape' && scrim === document.querySelector('.scrim:last-of-type')) close(); };
+  const close = () => { scrim.remove(); document.body.style.overflow=''; document.removeEventListener('keydown', onKey); };
+  document.addEventListener('keydown', onKey);
+  // Close on a tap/click on the dimmed background only if the press also STARTED there.
+  // (Selecting or pasting text and releasing outside the sheet must not close it.)
+  let downOnScrim = false;
+  scrim.addEventListener('pointerdown', e => { downOnScrim = e.target === scrim; });
+  scrim.addEventListener('click', e => {
+    if (e.target.closest('[data-close]')) { close(); return; }
+    if (e.target === scrim && downOnScrim) close();
+    downOnScrim = false;
+  });
   document.body.appendChild(scrim); document.body.style.overflow='hidden';
   if (onMount) onMount(scrim.querySelector('.sheet'), close);
   return close;
@@ -720,6 +730,7 @@ function carForm(existing){
     g('c-toggle').addEventListener('click', () => setMode(!manual));
     g('c-vinbtn').addEventListener('click', () => { g('c-vinbox').hidden = false; g('c-vin').focus(); });
     g('c-vin').addEventListener('input', () => { g('c-vin').value = g('c-vin').value.toUpperCase().replace(/\s/g, ''); });
+    g('c-vin').addEventListener('keydown', e => { if (e.key === 'Enter') { e.preventDefault(); g('c-vingo').click(); } });
     g('c-vingo').addEventListener('click', async () => {
       const vin = g('c-vin').value.trim().toUpperCase();
       const msg = t => g('c-vinmsg').textContent = t;
