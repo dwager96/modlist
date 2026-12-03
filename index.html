@@ -384,9 +384,12 @@ function render(){
 
   const main = $('#list');
   if (!car) {
-    main.innerHTML = `<div class="empty"><h2>Start your garage</h2><p>Add your car, then save the mods you're eyeing: where to buy them, what they cost and how much you'll love them.</p>
-      <p><button class="btn primary" data-act="addcar">Add your car</button></p>
-      <p><button class="btn sm" data-act="sample">Or try it with a sample list</button></p></div>`;
+    main.innerHTML = `<div class="empty"><h2>Start your garage</h2><p>Save the mods you're eyeing for your car: where to buy them, what they cost and how much you'll love them.</p>
+      <p><b style="color:var(--text)">Try Modlist free, no account needed.</b>${cloud && !cloudUser ? ' To save your list, create a free account.' : ''}</p>
+      <p><button class="btn primary" data-act="addcar">${cloud && !cloudUser ? 'Try it now' : 'Add your car'}</button></p>
+      <p><button class="btn sm" data-act="sample">Try it with a sample list</button></p>
+      ${cloud && !cloudUser ? `<p style="margin-top:22px"><button class="btn sm" data-acct="signup">Create a free account</button></p>
+      <p class="hint">Already have one? <button class="lnk" data-acct="signin">Sign in</button></p>` : ''}</div>`;
     $('#addBtn').style.display = 'none';
     return;
   }
@@ -656,7 +659,7 @@ function menuSheet(){
     <div class="menu">
       ${cloud ? (cloudUser
         ? `<button data-m="account">☁️<span>Account<small>${esc(cloudUser.email)} · ${esc(syncText())}</small></span></button>`
-        : `<button data-m="account">☁️<span>Sign in or create account<small>Keep your list safe and use it on all your devices</small></span></button>`) : ''}
+        : `<button data-m="account">☁️<span>Save my list: create a free account<small>Or sign in. Keeps your list safe on all your devices</small></span></button>`) : ''}
       <button data-m="garage">🏁<span>Garage<small>Switch, add or edit cars</small></span></button>
       <button data-m="copy">📋<span>Copy my list<small>Paste it into a text or forum post</small></span></button>
       <button data-m="export">💾<span>Back up<small>Download your list as a file</small></span></button>
@@ -684,7 +687,7 @@ function menuSheet(){
       if (a === 'import') el.querySelector('#m-file').click();
       if (a === 'about') { close(); aboutSheet(); }
       if (a === 'privacy') { close(); privacySheet(); }
-      if (a === 'account') { close(); accountSheet(); }
+      if (a === 'account') { close(); accountSheet(cloudUser ? null : 'signup'); }
       if (a === 'wipe') {
         if (!confirm(cloudUser ? 'Erase all cars and mods from this device AND your account? This can\'t be undone.' : 'Erase all cars and mods from this browser? This can\'t be undone.')) return;
         state.cars = []; state.mods = []; state.carId = null; save(); close(); render();
@@ -714,8 +717,8 @@ function aboutSheet(){
     <p><b>Prioritize</b> with the ▲▼ arrows in “My priority”, or sort by price, category, happiness rating, or best joy for the money.</p>
     <p><b>Happiness rating</b> is how much you'll love the mod, 0–5 stars. The <b>gauge</b> compares that to the price: green is great joy for the money, yellow is fair, red is pricey for the joy. Mods you rate 4+ stars never land in the red.</p>
     <p><b>Vendors:</b> add every place that sells the part. Your list and totals always use the lowest price.</p>
-    <p><b>Sign in to keep your list safe.</b> With a free account, your list is saved to the cloud and appears on every phone and computer where you sign in. Edits sync automatically, even ones made offline.</p>
-    <p><b>Without an account</b>, your list is saved only in this browser on this device. Safari can erase a site's saved data if you don't open it for about a week, and your phone, computer and different browsers each keep separate lists. Back up from the menu to keep a copy.</p>
+    <p><b>Try it without an account.</b> Everything works, but your list is only kept temporarily in this browser. Safari can erase it if you don't open Modlist for about a week, and it won't appear on your other devices.</p>
+    <p><b>To save your list, create a free account.</b> Your list is saved to your account and appears on every phone and computer where you sign in. Edits sync automatically, even ones made offline.</p>
     <p class="hint">On iPhone, tap Share → Add to Home Screen to open Modlist like an app.</p>`);
 }
 
@@ -841,14 +844,16 @@ function renderAccountBits(){
       ? `<div class="banner">Not synced yet: ${esc(syncStatus.error || '')} Your changes are safe on this device and will sync when possible.</div>` : '';
     line.innerHTML = `☁️ Saved to your account (${esc(cloudUser.email)}) · ${esc(syncText())}`;
   } else {
-    const hasList = state.mods.length > 0;
-    ban.innerHTML = (hasList && !bannerDismissed)
-      ? `<div class="banner info"><span class="grow">${state.account ? 'You\'re signed out. Sign in to keep syncing your list.' : 'Your list is only saved in this browser, and Safari can erase it. Sign in to keep it safe.'}</span><button class="btn sm primary" data-acct>Sign in</button><button class="lnk" data-dismiss aria-label="Dismiss">✕</button></div>` : '';
-    line.innerHTML = `Saved in this browser only. <button class="lnk" data-acct>Sign in</button> to keep your list safe and use it on all your devices.`;
+    const trying = state.cars.length > 0 || state.mods.length > 0;
+    ban.innerHTML = !trying ? '' : state.account
+      ? `<div class="banner info"><span class="grow">You're signed out. Sign in to keep saving your list.</span><button class="btn sm primary" data-acct="signin">Sign in</button></div>`
+      : `<div class="banner info"><span class="grow"><b>You're trying Modlist without an account.</b> To save your list, create a free account. Until then it's only kept temporarily in this browser.</span><button class="btn sm primary" data-acct="signup">Save my list</button></div>`;
+    line.innerHTML = `Trying Modlist without an account: your list isn't saved yet. <button class="lnk" data-acct="signup">Create a free account</button> to save it, or <button class="lnk" data-acct="signin">sign in</button>.`;
   }
 }
 document.addEventListener('click', e => {
-  if (e.target.closest('[data-acct]')) { accountSheet(); return; }
+  const ac = e.target.closest('[data-acct]');
+  if (ac) { accountSheet(ac.dataset.acct || 'signin'); return; }
   if (e.target.closest('#cloudBanner [data-dismiss]')) { bannerDismissed = true; renderAccountBits(); }
 });
 
@@ -858,7 +863,7 @@ function accountSheet(mode){
   mode = mode || 'signin';
   const up = mode === 'signup';
   openSheet(`<h2>${up ? 'Create your account' : 'Sign in'}<button class="icon x" data-close aria-label="Close">✕</button></h2>
-    <p class="hint" style="margin-top:-6px">${up ? 'Free. Your list is saved to the cloud and syncs to every device where you sign in.' : 'Sign in to save your list to the cloud and see it on all your devices.'}</p>
+    <p class="hint" style="margin-top:-6px">${up ? 'Free. Saves your list so it\'s never lost, and shows it on every phone and computer where you sign in.' : 'Sign in to save your list and see it on all your devices.'}</p>
     <label class="f"><span>Email</span><input class="in" id="a-email" type="email" autocomplete="username" inputmode="email" autocapitalize="off" spellcheck="false"></label>
     <label class="f"><span>Password${up ? ' (at least 6 characters)' : ''}</span><input class="in" id="a-pw" type="password" autocomplete="${up ? 'new-password' : 'current-password'}"></label>
     <label class="check" style="padding:0 0 10px"><input type="checkbox" id="a-show"> Show password</label>
@@ -988,8 +993,8 @@ function initCloud(){
   if (!factory || !window.UserCloud) return;
   try { cloud = factory({ firebaseConfig: cfg, appId: 'modlist', schema: 1, analytics: analyticsAllowed() }); }
   catch (e) { console.error('Cloud setup failed', e); cloud = null; return; }
-  renderAccountBits();
-  cloud.onUser(u => { onCloudUser(u).catch(e => console.warn(e)); renderAccountBits(); });
+  render();
+  cloud.onUser(u => { onCloudUser(u).catch(e => console.warn(e)); render(); });
   document.addEventListener('visibilitychange', () => { if (document.visibilityState === 'visible') pullNow(); });
   window.addEventListener('online', () => syncNow());
 }
