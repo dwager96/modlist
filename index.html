@@ -634,11 +634,26 @@ function bestModel(models, v){
   return tie ? null : best;
 }
 const VIN_RE = /^[A-HJ-NPR-Z0-9]{17}$/;
+// Clean a typed/pasted VIN: drop spaces, dashes etc.; VINs never use I, O or Q, so read them as 1, 0, 0.
+function cleanVin(raw){
+  const s = String(raw || '').toUpperCase().replace(/[^A-Z0-9]/g, '');
+  const fixed = s.replace(/I/g, '1').replace(/[OQ]/g, '0');
+  return { vin: fixed, changed: fixed !== s };
+}
+// Model year from the 10th character (with the 7th-character rule for 2010+ vs 1980s).
+function vinYear(vin){
+  const codes = 'ABCDEFGHJKLMNPRSTVWXY123456789', i = codes.indexOf(vin[9]);
+  if (i < 0) return '';
+  const y1980 = 1980 + i, y2010 = 2010 + i;
+  if (/[A-Z]/.test(vin[6])) return String(y2010 <= new Date().getFullYear() + 1 ? y2010 : y1980);
+  return String(y1980);
+}
 async function decodeVin(vin){
   const d = await getJSON('https://vpic.nhtsa.dot.gov/api/vehicles/DecodeVinValues/' + encodeURIComponent(vin) + '?format=json');
   const x = (d && d.Results && d.Results[0]) || {};
   return { year: x.ModelYear || '', make: x.Make || '', model: x.Model || '', trim: x.Trim || '', series: x.Series || '',
-           makeId: x.MakeID || '', modelId: x.ModelID || '', errorCode: String(x.ErrorCode || ''), errorText: x.ErrorText || '' };
+           manufacturer: x.Manufacturer || '', makeId: x.MakeID || '', modelId: x.ModelID || '',
+           errorCode: String(x.ErrorCode || ''), errorText: x.ErrorText || '' };
 }
 
 function carForm(existing){
@@ -657,7 +672,7 @@ function carForm(existing){
       <div class="hint" id="c-listmsg" style="margin:-6px 0 10px"></div>
       <p class="hint" style="margin:0 0 6px"><button class="lnk" id="c-vinbtn">Have your VIN? Look it up instead</button></p>
       <div id="c-vinbox" ${vinInfo ? '' : 'hidden'}>
-        <div class="row" style="margin-bottom:6px"><input class="in" id="c-vin" maxlength="17" autocapitalize="characters" autocomplete="off" spellcheck="false" placeholder="17-character VIN" value="${esc(c.vin || '')}"><button class="btn sm" id="c-vingo" type="button">Look up</button></div>
+        <div class="row" style="margin-bottom:6px"><input class="in" id="c-vin" maxlength="40" autocapitalize="characters" autocomplete="off" spellcheck="false" placeholder="17-character VIN" value="${esc(c.vin || '')}"><button class="btn sm" id="c-vingo" type="button">Look up</button></div>
         <div class="hint" id="c-vinmsg">${vinInfo ? 'VIN saved with this car.' : 'Found on your registration, insurance card, or the driver-side dash.'}</div>
       </div>
     </div>
@@ -729,16 +744,30 @@ function carForm(existing){
     g('c-mk').addEventListener('change', () => loadModels(g('c-y').value, g('c-mk').value));
     g('c-toggle').addEventListener('click', () => setMode(!manual));
     g('c-vinbtn').addEventListener('click', () => { g('c-vinbox').hidden = false; g('c-vin').focus(); });
-    g('c-vin').addEventListener('input', () => { g('c-vin').value = g('c-vin').value.toUpperCase().replace(/\s/g, ''); });
+    g('c-vin').addEventListener('input', () => { g('c-vin').value = g('c-vin').value.toUpperCase().replace(/[^A-Z0-9]/g, ''); });
     g('c-vin').addEventListener('keydown', e => { if (e.key === 'Enter') { e.preventDefault(); g('c-vingo').click(); } });
     g('c-vingo').addEventListener('click', async () => {
-      const vin = g('c-vin').value.trim().toUpperCase();
+      const cv = cleanVin(g('c-vin').value), vin = cv.vin;
+      g('c-vin').value = vin;
       const msg = t => g('c-vinmsg').textContent = t;
-      if (!VIN_RE.test(vin)) { msg('A VIN is 17 letters and numbers (no I, O or Q).'); return; }
+      if (vin.length !== 17) { msg(`A VIN is 17 letters and numbers. This one has ${vin.length}.`); return; }
+      if (!VIN_RE.test(vin)) { msg('That doesn\'t look like a VIN. Check it and try again.'); return; }
       g('c-vingo').disabled = true; msg('Looking up…');
       try {
         const v = await decodeVin(vin);
-        if (!v.make || !v.year) { msg('NHTSA couldn\'t identify that VIN. Check it, or pick your car from the list.'); return; }
+        if (!v.year) v.year = vinYear(vin);
+        if (!v.make && v.manufacturer) {   // NHTSA sometimes gives only the manufacturer, e.g. "BMW MANUFACTURER CORPORATION"
+          try {
+            const d = await carYear(v.year);
+            const mt = normTokens(v.manufacturer);
+            v.make = Object.keys(d).find(m => normTokens(m).every(w => mt.includes(w))) || '';
+          } catch (e) {}
+        }
+        if (!v.make || !v.year) {
+          const why = (v.errorText || '').replace(/^\d+\s*-\s*/, '').split(';')[0].trim();
+          msg('NHTSA couldn\'t identify that VIN' + (why ? ` (${why})` : '') + '. Check it, or pick your car from the list.');
+          return;
+        }
         vinInfo = Object.assign({ vin }, v);
         const label = [v.year, v.make, v.model, v.trim].filter(Boolean).join(' ');
         let ys = []; try { ys = await carYears(); } catch (e) {}
@@ -754,8 +783,9 @@ function carForm(existing){
         }
         const ms = r.data[r.make] || [];
         const pick = bestModel(ms, v);
-        if (pick) { g('c-md').value = pick; msg('Found: ' + label + '. Check the model below.'); }
-        else msg('Found: ' + label + '. Now choose the matching model.');
+        const note = cv.changed ? ' (We read I/O/Q as 1/0/0, since VINs never use them.)' : '';
+        if (pick) { g('c-md').value = pick; msg('Found: ' + label + '. Check the model below.' + note); }
+        else msg('Found: ' + label + '. Now choose the matching model.' + note);
       } catch (e) {
         msg('VIN lookup isn\'t available right now. Pick your car from the list instead.');
       } finally { g('c-vingo').disabled = false; }
