@@ -60,8 +60,14 @@ header.top{position:sticky;top:0;z-index:5;display:flex;align-items:center;gap:1
 .price small{font-weight:500;color:var(--muted);font-size:12px}
 .delta{font-size:12px;font-weight:700;margin-left:4px}
 .delta.down{color:var(--good)} .delta.up{color:var(--bad)}
-.stars{color:#ffc93d;font-size:13px;letter-spacing:1px}
-.stars .e{color:#454b57}
+.want{display:flex;align-items:center;gap:6px;font-size:12px;color:var(--muted);margin-top:3px}
+.want .mini{display:inline-flex;gap:2px}
+.want .mini i{width:8px;height:9px;border-radius:2px;background:#2a2f3a}
+.want .mini i.on{background:var(--wc)}
+.meter{display:flex;flex-direction:column;align-items:center}
+.meter small{font-size:9.5px;font-weight:800;letter-spacing:.03em;color:var(--muted);margin-top:1px;white-space:nowrap}
+.mm{font-weight:900;font-style:italic;letter-spacing:.01em}
+.mm span{color:var(--good)}
 .side{display:flex;flex-direction:column;align-items:center;gap:4px;flex:none}
 .reorder{display:flex;flex-direction:column;gap:4px}
 .reorder button{width:34px;height:28px;border-radius:8px;border:1px solid var(--line);background:var(--panel2);font-size:13px}
@@ -92,9 +98,15 @@ textarea.in{min-height:64px;resize:vertical}
 .row{display:flex;gap:8px;align-items:center}
 .row>*{min-width:0}
 .hint{font-size:12px;color:var(--muted);margin-top:5px}
-.starpick{display:flex;gap:4px}
-.starpick button{background:none;border:0;font-size:30px;line-height:1;padding:2px;color:#454b57}
-.starpick button.on{color:#ffc93d}
+.want-slider{display:flex;gap:6px;padding:10px 0 8px;cursor:pointer;touch-action:pan-y;outline:none;user-select:none;-webkit-user-select:none}
+.want-slider .seg{flex:1;height:26px;border-radius:7px;background:#262b35;border:1px solid var(--line);transition:background .12s,transform .12s}
+.want-slider .seg.on{background:var(--wc);border-color:transparent}
+.want-slider .seg.cur{transform:scaleY(1.18)}
+.want-slider:focus-visible{outline:2px solid color-mix(in srgb,var(--accent) 60%,transparent);outline-offset:3px;border-radius:9px}
+.want-ends{display:flex;justify-content:space-between;align-items:baseline;gap:8px;font-size:12px;color:var(--muted)}
+.want-ends b{color:var(--text);font-size:15px}
+.gaugebox.big{flex-direction:column;align-items:center;text-align:center;gap:4px;padding:12px}
+.gaugebox.big .mmtitle{font-size:18px}
 .gaugebox{display:flex;align-items:center;gap:12px;background:var(--bg);border:1px solid var(--line);border-radius:12px;padding:10px 12px;margin-bottom:12px}
 .gaugebox b{display:block}
 .offer{display:grid;grid-template-columns:1fr 92px 34px;gap:6px;margin-bottom:6px}
@@ -141,8 +153,8 @@ button.lnk{background:none;border:0;padding:0;color:var(--accent2);font-weight:7
   <div class="controls">
     <select id="sort" aria-label="Sort">
       <option value="priority">My priority</option>
-      <option value="value">Best joy for the money</option>
-      <option value="joy">Happiness rating</option>
+      <option value="value">Best Mod$Meter</option>
+      <option value="joy">Most wanted</option>
       <option value="price-asc">Price: low to high</option>
       <option value="price-desc">Price: high to low</option>
       <option value="category">Category</option>
@@ -314,7 +326,14 @@ function bestSource(m){
   const o = (m.offers || []).find(o => o.price === bp);
   return o ? o.vendor : (m.vendor && m.vendor.name);
 }
-function starsHtml(j){ let s=''; for (let i=1;i<=5;i++) s += i <= j ? '★' : '<span class="e">★</span>'; return s; }
+// "How much do you want it?" (stored as joy, 1-5; 0 = not set yet)
+const WANT = ['Not set', 'If I must', 'Nice to have', 'Really want it', 'Excited for it', 'Can\'t wait!'];
+const WANT_COLOR = ['#2a2f3a', '#5f7fd1', '#8a6cf0', '#c95fd0', '#ff6a4d', '#ff3b2e'];
+function wantHtml(j){
+  let bars = ''; for (let i = 1; i <= 5; i++) bars += `<i class="${i <= j ? 'on' : ''}" style="--wc:${WANT_COLOR[Math.max(j,1)]}"></i>`;
+  return `<div class="want"><span class="mini" aria-hidden="true">${bars}</span>${esc(WANT[j] || WANT[0])}</div>`;
+}
+const MM = '<span class="mm">Mod<span>$</span>Meter</span>';
 
 function gaugeSvg(joy, price, size){
   size = size || 56;
@@ -330,7 +349,7 @@ function gaugeSvg(joy, price, size){
     ${dim?'':`<line x1="${cx}" y1="${cy}" x2="${nx.toFixed(2)}" y2="${ny.toFixed(2)}" stroke="#eef0f4" stroke-width="4" stroke-linecap="round"/>`}
     <circle cx="${cx}" cy="${cy}" r="5" fill="#eef0f4"/></svg>`;
 }
-const BAND_TEXT = { high:'Great joy for the money', medium:'Fair joy for the money', low:'Pricey for the joy' };
+const BAND_TEXT = { high:'High: lots of excitement for the money', medium:'Medium: fair excitement for the money', low:'Low: pricey for how much you want it' };
 
 // ---------- render ----------
 function visibleMods(){
@@ -416,14 +435,14 @@ function render(){
       <div class="body">
         <h3>${esc(m.name || 'Untitled mod')}</h3>
         <div class="meta"><span class="chip sm" style="--c:${c.color}">${esc(c.label)}</span>${esc(bestSource(m) || '')}</div>
-        <div class="stars">${starsHtml(m.joy)}</div>
+        ${wantHtml(m.joy)}
         <div class="pricerow"><div class="price">${m.purchased ? money(m.paidPrice || m.price) : money(bp)}
           ${!m.purchased && nOff ? `<small>best of ${nOff+1} vendors</small>` : ''}
           ${!m.purchased && delta ? `<span class="delta ${delta<0?'down':'up'}">${delta<0?'▼':'▲'}${money(Math.abs(delta))}</span>` : ''}
         </div>${link ? `<a class="open" href="${esc(link)}" target="_blank" rel="noopener" aria-label="Open product page${m.vendor && m.vendor.name ? ' at ' + esc(m.vendor.name) : ''}">Open ↗</a>` : ''}</div>
       </div>
       <div class="side">
-        ${m.purchased ? '' : gaugeSvg(m.joy, bp, 52)}
+        ${m.purchased ? '' : `<div class="meter" title="Mod$Meter: ${m.joy && bp > 0 ? BAND_TEXT[joyValue(m.joy, bp).band] : 'add a price'}">${gaugeSvg(m.joy, bp, 64)}<small>${MM}</small></div>`}
         ${canMove ? `<div class="reorder"><button data-move="-1" aria-label="Move up" ${i===0?'disabled':''}>▲</button><button data-move="1" aria-label="Move down" ${i===list.length-1?'disabled':''}>▼</button></div>` : ''}
       </div>
     </article>`;
@@ -490,9 +509,11 @@ function modForm(existing){
     <div class="hint" id="f-pricehint" style="margin:-6px 0 12px"></div>
     <div class="f"><span>Category <em id="f-catsug" style="font-style:normal;color:var(--accent2)"></em></span>
       <div class="chips" id="f-cats" style="flex-wrap:wrap;padding:0"></div></div>
-    <div class="f"><span>Happiness rating: how much will you love it?</span>
-      <div class="starpick" id="f-stars"></div></div>
-    <div class="gaugebox" id="f-gauge"></div>
+    <div class="f"><span>How much do you want it?</span>
+      <div class="want-slider" id="f-want" role="slider" tabindex="0" aria-label="How much do you want it" aria-valuemin="1" aria-valuemax="5"></div>
+      <div class="want-ends"><span>If I must</span><b id="f-wantlabel"></b><span>Can't wait!</span></div>
+    </div>
+    <div class="gaugebox big" id="f-gauge"></div>
     <div class="f"><span>Other vendors that sell it</span>
       <div id="f-offers"></div>
       <button type="button" class="btn sm" id="f-addoffer">+ Add another vendor</button>
@@ -513,17 +534,20 @@ function modForm(existing){
       if (have.length) { have.forEach(x => x.classList.toggle('off', x.dataset.c !== m.category)); return; }
       g('f-cats').innerHTML = CATS.map(c => `<button type="button" class="chip ${m.category===c.id?'':'off'}" data-c="${c.id}" style="--c:${c.color}">${c.label}</button>`).join('');
     };
-    const drawStars = () => {
-      const have = $$('[data-s]', g('f-stars'));
-      if (have.length) { have.forEach(x => x.classList.toggle('on', +x.dataset.s <= m.joy)); return; }
-      let s = ''; for (let i=1;i<=5;i++) s += `<button type="button" class="${i<=m.joy?'on':''}" data-s="${i}" aria-label="${i} star${i>1?'s':''}">★</button>`;
-      g('f-stars').innerHTML = s;
+    const drawWant = () => {
+      const sl = g('f-want');
+      if (!sl.children.length) { let h = ''; for (let i = 1; i <= 5; i++) h += `<div class="seg" data-w="${i}"></div>`; sl.innerHTML = h; }
+      $$('.seg', sl).forEach(x => { const i = +x.dataset.w; x.classList.toggle('on', i <= m.joy); x.classList.toggle('cur', i === m.joy); x.style.setProperty('--wc', WANT_COLOR[m.joy] || WANT_COLOR[0]); });
+      sl.setAttribute('aria-valuenow', m.joy || 0); sl.setAttribute('aria-valuetext', WANT[m.joy] || WANT[0]);
+      g('f-wantlabel').textContent = m.joy ? WANT[m.joy] : 'Tap to choose';
     };
+    const setWant = j => { j = Math.max(1, Math.min(5, j)); if (j !== m.joy) { m.joy = j; drawWant(); drawGauge(); } };
     const drawGauge = () => {
       const price = bestPrice({ price: num(g('f-price').value), offers: readOffers() });
       const v = joyValue(m.joy, price);
-      g('f-gauge').innerHTML = gaugeSvg(m.joy, price, 70) + `<div><b>${price > 0 && m.joy ? BAND_TEXT[v.band] : 'Joy for the money'}</b>
-        <span class="hint">${price > 0 && m.joy ? `Score ${v.score.toFixed(2)}${v.guardrail==='floor'?' · held out of the red because you rated it 4+ stars':''}${v.guardrail==='cap'?' · held out of the green because you rated it 1 star or less':''}` : 'Add a price and a rating to see the gauge.'}</span></div>`;
+      const ready = price > 0 && m.joy;
+      g('f-gauge').innerHTML = `<div class="mmtitle">${MM}</div>` + gaugeSvg(m.joy, price, 120) + `<div><b>${ready ? BAND_TEXT[v.band] : 'Excitement for the money'}</b>
+        <div class="hint">${ready ? `Score ${v.score.toFixed(2)}${v.guardrail==='floor'?' · kept out of the red because you\'re excited for it':''}${v.guardrail==='cap'?' · kept out of the green because it\'s an “If I must”':''}` : (m.joy ? 'Add a price to see the Mod$Meter.' : 'Choose how much you want it to see the Mod$Meter.')}</div></div>`;
     };
     const drawPriceHint = () => {
       const p = num(g('f-price').value);
@@ -558,7 +582,7 @@ function modForm(existing){
       if (s && !catTouched) { m.category = s; drawCats(); g('f-catsug').textContent = '· suggested'; }
     };
 
-    drawCats(); drawStars(); drawGauge(); thumbPrev(); drawPriceHint();
+    drawCats(); drawWant(); drawGauge(); thumbPrev(); drawPriceHint();
     if (!existing) setTimeout(() => g('f-url').focus(), 250);
 
     g('f-url').addEventListener('change', fromLink);
@@ -567,7 +591,20 @@ function modForm(existing){
     g('f-price').addEventListener('input', () => { drawGauge(); drawPriceHint(); });
     g('f-thumb').addEventListener('change', thumbPrev);
     g('f-cats').addEventListener('click', e => { const b = e.target.closest('[data-c]'); if (!b) return; e.preventDefault(); m.category = b.dataset.c; catTouched = true; drawCats(); g('f-catsug').textContent=''; });
-    g('f-stars').addEventListener('click', e => { const b = e.target.closest('[data-s]'); if (!b) return; e.preventDefault(); const s = +b.dataset.s; m.joy = (m.joy === s) ? s - 1 : s; drawStars(); drawGauge(); });
+    { // 5-segment slider: tap a segment or drag across; arrow keys on desktop
+      const sl = g('f-want'); let dragging = false;
+      const at = x => { const r = sl.getBoundingClientRect(); return Math.ceil(((x - r.left) / r.width) * 5) || 1; };
+      sl.addEventListener('pointerdown', e => { dragging = true; try { sl.setPointerCapture(e.pointerId); } catch (_) {} setWant(at(e.clientX)); });
+      sl.addEventListener('pointermove', e => { if (dragging) setWant(at(e.clientX)); });
+      const stop = () => { dragging = false; };
+      sl.addEventListener('pointerup', stop); sl.addEventListener('pointercancel', stop);
+      sl.addEventListener('keydown', e => {
+        const k = { ArrowRight: 1, ArrowUp: 1, ArrowLeft: -1, ArrowDown: -1 }[e.key];
+        if (k) { e.preventDefault(); setWant((m.joy || 3) + k); }
+        if (e.key === 'Home') { e.preventDefault(); setWant(1); }
+        if (e.key === 'End') { e.preventDefault(); setWant(5); }
+      });
+    }
     g('f-addoffer').addEventListener('click', () => { g('f-offers').insertAdjacentHTML('beforeend', offerRow({vendor:'',price:null,url:''})); $$('.o-v', g('f-offers')).pop().focus(); });
     g('f-offers').addEventListener('click', e => { if (e.target.closest('.rm')) { e.target.closest('.offer').remove(); drawGauge(); } });
     g('f-offers').addEventListener('input', drawGauge);
@@ -843,7 +880,7 @@ function garageSheet(){
 function listAsText(){
   const car = currentCar(); if (!car) return '';
   const ms = state.mods.filter(m => m.carId === car.id && !m.purchased).sort((a,b)=>a.priority-b.priority);
-  const lines = ms.map((m,i) => `${i+1}. ${m.name} (${(CAT[m.category]||{}).label}) ${money(bestPrice(m))}${bestSource(m)?' at '+bestSource(m):''}${m.joy?' '+'★'.repeat(m.joy):''}${m.url?'\n   '+m.url:''}`);
+  const lines = ms.map((m,i) => `${i+1}. ${m.name} (${(CAT[m.category]||{}).label}) ${money(bestPrice(m))}${bestSource(m)?' at '+bestSource(m):''}${m.joy?' · '+WANT[m.joy]:''}${m.url?'\n   '+m.url:''}`);
   return `${carLabel(car)} mod list\n\n${lines.join('\n')}\n\nTotal: ${money(ms.reduce((s,m)=>s+bestPrice(m),0))}`;
 }
 
@@ -907,8 +944,9 @@ function menuSheet(){
 function aboutSheet(){
   openSheet(`<h2>How Modlist works<button class="icon x" data-close aria-label="Close">✕</button></h2>
     <p>Save the mods you want for each car, then decide what to buy first.</p>
-    <p><b>Prioritize</b> with the ▲▼ arrows in “My priority”, or sort by price, category, happiness rating, or best joy for the money.</p>
-    <p><b>Happiness rating</b> is how much you'll love the mod, 0–5 stars. The <b>gauge</b> compares that to the price: green is great joy for the money, yellow is fair, red is pricey for the joy. Mods you rate 4+ stars never land in the red.</p>
+    <p><b>Prioritize</b> with the ▲▼ arrows in “My priority”, or sort by price, category, most wanted, or best Mod$Meter.</p>
+    <p><b>How much do you want it?</b> Slide from “If I must” to “Can't wait!”</p>
+    <p>The ${MM} weighs how much you want a mod against its price: green is lots of excitement for the money, yellow is fair, red is pricey for how much you want it. Mods you're excited for (“Excited for it” or “Can't wait!”) never land in the red.</p>
     <p><b>Vendors:</b> add every place that sells the part. Your list and totals always use the lowest price.</p>
     <p><b>Try it without an account.</b> Everything works, but your list is only kept temporarily in this browser. Safari can erase it if you don't open Modlist for about a week, and it won't appear on your other devices.</p>
     <p><b>To save your list, create a free account.</b> Your list is saved to your account and appears on every phone and computer where you sign in. Edits sync automatically, even ones made offline.</p>
