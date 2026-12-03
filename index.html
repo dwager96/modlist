@@ -70,6 +70,8 @@ header.top{position:sticky;top:0;z-index:5;display:flex;align-items:center;gap:1
 .empty h2{color:var(--text);margin:0 0 6px}
 .btn{border:0;border-radius:12px;padding:12px 16px;font-weight:700;background:var(--panel2);border:1px solid var(--line)}
 .btn.primary{background:var(--accent);border-color:var(--accent);color:#fff}
+.btn.go{background:var(--good);border-color:var(--good);color:#0e1014}
+.btn.go:active{filter:brightness(.92)}
 .btn.danger{background:transparent;border-color:#5a2a2a;color:#ff7373}
 .btn.block{width:100%}
 .btn.sm{padding:7px 11px;font-size:13px;border-radius:10px}
@@ -388,7 +390,7 @@ function render(){
       <p><b style="color:var(--text)">Try Modlist free, no account needed.</b>${cloud && !cloudUser ? ' To save your list, create a free account.' : ''}</p>
       <p><button class="btn primary" data-act="addcar">${cloud && !cloudUser ? 'Try it now' : 'Add your car'}</button></p>
       <p><button class="btn sm" data-act="sample">Try it with a sample list</button></p>
-      ${cloud && !cloudUser ? `<p style="margin-top:22px"><button class="btn sm" data-acct="signup">Create a free account</button></p>
+      ${cloud && !cloudUser ? `<p style="margin-top:22px"><button class="btn go" data-acct="signup">Create a free account</button></p>
       <p class="hint">Already have one? <button class="lnk" data-acct="signin">Sign in</button></p>` : ''}</div>`;
     $('#addBtn').style.display = 'none';
     return;
